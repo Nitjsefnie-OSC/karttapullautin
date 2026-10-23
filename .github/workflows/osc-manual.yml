@@ -1,0 +1,403 @@
+# OSC fork CI wrapper — dispatch with `target_ref` to test any branch.
+# Jobs are copied verbatim from the repository's own PR-path jobs:
+#   - .github/workflows/rust.yml jobs `build`, `test`, `lint`, `format` (pull_request -> master)
+#   - .github/workflows/regression.yml jobs `compare-results`, `compare-results-batch` (pull_request -> master)
+# DELIBERATELY EXCLUDED (loud skip, add verbatim before a probe that needs them):
+#   - none. Both upstream workflows run unfiltered on pull_request -> master.
+#     The only per-job adaptations are the wrapper checkout (persist-credentials:
+#     false and ref: pinned to the dispatched target_ref) and the Provenance
+#     step added first in each job. regression.yml's own `workflow_dispatch`
+#     trigger is not carried; this wrapper is the dispatch entry point.
+# This file is intentionally not sent upstream.
+name: OSC manual CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Git branch, tag, or 40-character commit SHA to validate'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osc-manual-${{ github.repository }}-${{ inputs.target_ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.target_ref }}
+
+      - name: Provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+            exit 1
+          fi
+          printf 'checked-out SHA: %s\n' "$checked_out_sha"
+
+      - uses: dtolnay/rust-toolchain@1.97
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --all-features --all-targets
+
+      - name: Check without default features
+        run: cargo check --no-default-features --all-targets
+
+      - name: Check WebAssembly targets
+        run: |
+          # added here rather than via the action so they land on the toolchain rust-toolchain.toml selects
+          rustup target add wasm32-wasip1 wasm32-unknown-unknown
+          cargo check --target wasm32-wasip1 --all-features --all-targets
+          cargo check --target wasm32-unknown-unknown --all-features --all-targets
+
+      - name: Build
+        run: cargo build
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.target_ref }}
+
+      - name: Provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+            exit 1
+          fi
+          printf 'checked-out SHA: %s\n' "$checked_out_sha"
+
+      - uses: dtolnay/rust-toolchain@1.97
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Unit Tests
+        run: cargo test
+
+  lint:
+    name: Lint (clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.target_ref }}
+
+      - name: Provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+            exit 1
+          fi
+          printf 'checked-out SHA: %s\n' "$checked_out_sha"
+
+      - uses: dtolnay/rust-toolchain@1.97
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      # strict version that does not allow _any_ clippy warnings to pass
+      # this prevents us from introducing potential issues.
+      - run: cargo clippy --all-features --all-targets -- -D warnings
+      - run: cargo clippy --no-default-features --all-targets -- -D warnings
+
+  format:
+    name: Format (rustfmt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.target_ref }}
+
+      - name: Provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+            exit 1
+          fi
+          printf 'checked-out SHA: %s\n' "$checked_out_sha"
+
+      - uses: dtolnay/rust-toolchain@1.97
+        with:
+          components: rustfmt
+
+      - run: cargo fmt --all -- --check
+
+  compare-results:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout PR branch
+      uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+        fetch-depth: 2
+        ref: ${{ inputs.target_ref }}
+
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+
+    - uses: dtolnay/rust-toolchain@1.97
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Download LAZ file
+      run: curl -L "https://cdn.routechoic.es/test.laz" -o test_file.laz
+
+    - name: Run code on PR branch
+      id: run_pr_branch
+      run: |
+        echo "Running code on PR branch"
+        RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --target x86_64-unknown-linux-gnu
+        env time -o time_pr.txt target/x86_64-unknown-linux-gnu/release/pullauta test_file.laz
+        mv pullautus.png pullautus_pr.png
+        mv pullautus_depr.png pullautus_depr_pr.png
+        mv temp/ temp_pr/
+
+    - name: Download, extract and run latest release
+      run: |
+        # in a new folder to make sure we have a clean environment
+        mkdir latest_release && cd latest_release
+        curl -L https://github.com/karttapullautin/karttapullautin/releases/latest/download/karttapullautin-x86_64-linux.tar.gz | tar xvz
+        env time -o ../time_main.txt ./pullauta ../test_file.laz
+        mv pullautus.png ../pullautus_main.png
+        mv pullautus_depr.png ../pullautus_depr_main.png
+        mv temp/ ../temp_main/
+
+    - name: Compare results (pngcomp)
+      id: compare
+      run: |
+        # Compare the results from both branches, output results as step summary
+        sudo apt install pngnq
+        printf "\n\n### Comparing without depressions:\n" | tee -a $GITHUB_STEP_SUMMARY
+        pngcomp pullautus_main.png pullautus_pr.png | tee -a pngcomp.txt $GITHUB_STEP_SUMMARY
+        printf "\n\n### Comparing with depressions:\n" | tee -a $GITHUB_STEP_SUMMARY
+        pngcomp pullautus_depr_main.png pullautus_depr_pr.png | tee -a pngcomp_depr.txt $GITHUB_STEP_SUMMARY
+
+        printf "\n\n### Comparing directory contents using diff:\n" | tee -a $GITHUB_STEP_SUMMARY
+        diff -q temp_main/ temp_pr/ | tee -a pngcomp_depr.txt $GITHUB_STEP_SUMMARY || true
+        # do another one that will show all the changes, but as a file instead
+        diff temp_main/ temp_pr/ > diff.patch || true
+
+        printf "\n\n### Execution time comparison:\n" | tee -a $GITHUB_STEP_SUMMARY
+        printf "**Latest Release**\n" | tee -a $GITHUB_STEP_SUMMARY
+        cat time_main.txt | tee -a $GITHUB_STEP_SUMMARY
+        printf "\n**PR**\n" | tee -a $GITHUB_STEP_SUMMARY
+        cat time_pr.txt | tee -a $GITHUB_STEP_SUMMARY
+
+    - name: Upload results
+      id: upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: regression-results
+        path: |
+          pullautus_main.png
+          pullautus_pr.png
+          pngcomp.txt
+          pullautus_depr_main.png
+          pullautus_depr_pr.png
+          pngcomp_depr.txt
+          diff.patch
+          time_pr.txt
+          time_main.txt
+        overwrite: true # we need subsequent runs to overwrite the result
+
+    - name: Output Artifact URL
+      run: echo 'Artifacts can be downloaded [here](${{ steps.upload.outputs.artifact-url }})' >> $GITHUB_STEP_SUMMARY
+
+    - name: Check for differences
+      run: |
+        # Analyze metrics: if there is a change this step should fail!
+
+        # Here we could check any of the metrics output by pngcomp. for now we check the
+        # percentage of overlapping/correct pixels and fail the job if it is less than 100%
+        value=$(sed -rn 's/Percentage correct pixels: ([0-9]+\.[0-9]+)$/\1/p' pngcomp.txt)
+        value_depr=$(sed -rn 's/Percentage correct pixels: ([0-9]+\.[0-9]+)$/\1/p' pngcomp_depr.txt)
+
+        if (( $(echo "$value < 100.0" | bc -l) )); then
+          echo "Percentage of correct pixels (without depressions) is $value < 100%. Output has changed!" | tee -a $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
+
+        if (( $(echo "$value_depr < 100.0" | bc -l) )); then
+          echo "Percentage of correct pixels (with depressions) is $value_depr < 100%. Output has changed!" | tee -a $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
+
+  compare-results-batch:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout PR branch
+      uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+        fetch-depth: 2
+        ref: ${{ inputs.target_ref }}
+
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+
+    - uses: dtolnay/rust-toolchain@1.97
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Download LAZ file
+      run: |
+        curl -Lf "https://cdn.routechoic.es/test.laz" -o test_file.laz
+        curl -Lf "https://cdn.routechoic.es/test-osm.shp.zip" -o test_file.shp.zip
+
+    - name: Run code on PR branch
+      id: run_pr_branch
+      run: |
+        echo "Running code on PR branch"
+        RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --target x86_64-unknown-linux-gnu
+        # prepare
+        cp pullauta.default.ini pullauta.ini
+        mkdir in && mkdir out
+        cp test_file.laz in/test_file.laz
+        cp test_file.shp.zip in/test_file.shp.zip
+        sed -i 's/batch=0/batch=1/g' pullauta.ini
+        sed -i 's/output_dxf=0/output_dxf=1/g' pullauta.ini
+        sed -i 's/^vectorconf=/vectorconf=osm.txt/g' pullauta.ini
+
+        # run and store results
+        env time -o time_pr.txt target/x86_64-unknown-linux-gnu/release/pullauta
+        echo "**pngmerge**: " >> time_pr.txt
+        env time -a -o time_pr.txt target/x86_64-unknown-linux-gnu/release/pullauta pngmerge 1
+        echo "**pngmergedepr**: " >> time_pr.txt
+        env time -a -o time_pr.txt target/x86_64-unknown-linux-gnu/release/pullauta pngmergedepr 1
+        mkdir output_pr
+        mv out/ output_pr/
+        mv temp*/ output_pr/
+        mv merged* output_pr/
+
+    - name: Download, extract and run latest release
+      run: |
+        # in a new folder to make sure we have a clean environment
+        mkdir latest_release && cd latest_release
+        curl -L https://github.com/karttapullautin/karttapullautin/releases/latest/download/karttapullautin-x86_64-linux.tar.gz | tar xvz
+
+        # prepare
+        mkdir in && mkdir out
+        cp ../test_file.laz in/test_file.laz
+        cp ../test_file.shp.zip in/test_file.shp.zip
+        # since the default config does not come bundled, we will copy the existing one for now
+        # (not ideal if we want to test out-of-the-box behavior but it is better than nothing)
+        cp ../pullauta.ini pullauta.ini
+
+        # run and store results
+        env time -o ../time_main.txt ./pullauta
+        echo "**pngmerge**: " >> ../time_main.txt
+        env time -a -o ../time_main.txt ./pullauta pngmerge 1
+        echo "**pngmergedepr**: " >> ../time_main.txt
+        env time -a -o ../time_main.txt ./pullauta pngmergedepr 1
+        mkdir ../output_main
+        mv out/ ../output_main/
+        mv temp*/ ../output_main/
+        mv merged* ../output_main/
+
+    - name: Compare results (pngcomp)
+      id: compare
+      run: |
+        # Compare the results from both branches, output results as step summary
+        sudo apt install pngnq
+        printf "\n\n### Comparing without depressions:\n" | tee -a $GITHUB_STEP_SUMMARY
+        pngcomp output_main/merged.png output_pr/merged.png | tee -a pngcomp.txt $GITHUB_STEP_SUMMARY
+        printf "\n\n### Comparing with depressions:\n" | tee -a $GITHUB_STEP_SUMMARY
+        pngcomp output_main/merged_depr.png output_pr/merged_depr.png | tee -a pngcomp_depr.txt $GITHUB_STEP_SUMMARY
+
+        printf "\n\n### Comparing directory contents using diff:\n" | tee -a $GITHUB_STEP_SUMMARY
+        diff -qr output_main/ output_pr/ | tee -a pngcomp_depr.txt $GITHUB_STEP_SUMMARY || true
+        # do another one that will show all the changes, but as a file instead
+        diff -r output_main/ output_pr/ > diff.patch || true
+
+        printf "\n\n### Execution time comparison:\n" | tee -a $GITHUB_STEP_SUMMARY
+        printf "**Latest Release**\n" | tee -a $GITHUB_STEP_SUMMARY
+        cat time_main.txt | tee -a $GITHUB_STEP_SUMMARY
+        printf "\n**PR**\n" | tee -a $GITHUB_STEP_SUMMARY
+        cat time_pr.txt | tee -a $GITHUB_STEP_SUMMARY
+
+    - name: Upload results
+      id: upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: regression-results-batch
+        path: |
+          output_main/merged.png
+          output_pr/merged.png
+          pngcomp.txt
+          output_main/merged_depr.png
+          output_pr/merged_depr.png
+          pngcomp_depr.txt
+          diff.patch
+          time_pr.txt
+          time_main.txt
+        overwrite: true # we need subsequent runs to overwrite the result
+
+    - name: Output Artifact URL
+      run: echo 'Artifacts can be downloaded [here](${{ steps.upload.outputs.artifact-url }})' >> $GITHUB_STEP_SUMMARY
+
+    - name: Check for differences
+      run: |
+        # Analyze metrics: if there is a change this step should fail!
+
+        # Here we could check any of the metrics output by pngcomp. for now we check the
+        # percentage of overlapping/correct pixels and fail the job if it is less than 100%
+        value=$(sed -rn 's/Percentage correct pixels: ([0-9]+\.[0-9]+)$/\1/p' pngcomp.txt)
+        value_depr=$(sed -rn 's/Percentage correct pixels: ([0-9]+\.[0-9]+)$/\1/p' pngcomp_depr.txt)
+
+        if (( $(echo "$value < 100.0" | bc -l) )); then
+          echo "Percentage of correct pixels (without depressions) is $value < 100%. Output has changed!" | tee -a $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
+
+        if (( $(echo "$value_depr < 100.0" | bc -l) )); then
+          echo "Percentage of correct pixels (with depressions) is $value_depr < 100%. Output has changed!" | tee -a $GITHUB_STEP_SUMMARY
+          exit 1
+        fi
